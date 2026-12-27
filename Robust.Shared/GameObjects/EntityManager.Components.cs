@@ -178,7 +178,7 @@ namespace Robust.Shared.GameObjects
             {
                 for (var i = 0; i < comps.Length; i++)
                 {
-                    if (comps[i] is {LifeStage: ComponentLifeStage.Added} comp)
+                    if (comps[i] is Component { LifeStage: ComponentLifeStage.Added } comp) // Mono
                         LifeInitialize(uid, comp, types[i]);
                 }
             }
@@ -215,7 +215,7 @@ namespace Robust.Shared.GameObjects
             {
                 for (var i = 0; i < comps.Length; i++)
                 {
-                    if (comps[i] is { LifeStage: ComponentLifeStage.Initialized } comp)
+                    if (comps[i] is Component { LifeStage: ComponentLifeStage.Initialized } comp) // Mono
                         LifeStartup(uid, comp, types[i]);
                 }
             }
@@ -322,11 +322,14 @@ namespace Robust.Shared.GameObjects
                 if (!metadata.EntityInitialized && !metadata.EntityInitializing)
                     return;
 
-                if (!Comp.Initialized)
-                    ((EntityManager) _entMan).LifeInitialize(_owner, Comp, CompType);
+                // Mono Start
+                var component = (Component) (IComponent) Comp;
+                if (!component.Initialized)
+                    ((EntityManager) _entMan).LifeInitialize(_owner, component, CompType);
 
-                if (metadata.EntityInitialized && !Comp.Running)
-                    ((EntityManager) _entMan).LifeStartup(_owner, Comp, CompType);
+                if (metadata.EntityInitialized && !component.Running)
+                    ((EntityManager) _entMan).LifeStartup(_owner, component, CompType);
+                // Mono End
             }
 
             public static implicit operator T(CompInitializeHandle<T> handle)
@@ -410,15 +413,18 @@ namespace Robust.Shared.GameObjects
             AddComponentInternal(uid, component, reg, overwrite, skipInit, metadata);
         }
 
-        private void AddComponentInternal<T>(
+        // Mono Start
+        private void AddComponentInternal(
             EntityUid uid,
-            T component,
+            IComponent instance,
             ComponentRegistration reg,
             bool overwrite,
             bool skipInit,
             MetaDataComponent metadata,
-            int archetype = NoArchetype) where T : IComponent
+            int archetype = NoArchetype)
         {
+            var component = (Component) instance;
+            // Mono End
             ThreadCheck();
 
             // We can't use typeof(T) here in case T is just Component

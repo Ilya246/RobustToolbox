@@ -10,10 +10,10 @@ public partial class EntityManager
     private static readonly ComponentRemove CompRemoveInstance = new();
 
     /// <summary>
-    /// Increases the life stage from <see cref="ComponentLifeStage.PreAdd" /> to <see cref="ComponentLifeStage.Added" />,
+    /// Mono - Increases the life stage from <see cref="ComponentLifeStage.PreAdd" /> to <see cref="ComponentLifeStage.Added" />,
     /// after raising a <see cref="ComponentAdd"/> event.
     /// </summary>
-    internal void LifeAddToEntity<T>(EntityUid uid, T component, CompIdx idx) where T : IComponent
+    internal void LifeAddToEntity(EntityUid uid, Component component, CompIdx idx)
     {
         DebugTools.Assert(!_deleteSet.Contains(component));
         DebugTools.Assert(component.LifeStage == ComponentLifeStage.PreAdd);
@@ -22,17 +22,17 @@ public partial class EntityManager
         component.LifeStage = ComponentLifeStage.Adding;
         component.CreationTick = CurrentTick;
         // networked components are assumed to be dirty when added to entities. See also: ClearTicks()
-        component.LastModifiedTick = CurrentTick;
+        component.LastModifiedTick = component.CreationTick; // Mono
         EventBusInternal.RaiseComponentEvent(uid, component, idx, CompAddInstance);
         component.LifeStage = ComponentLifeStage.Added;
 #pragma warning restore CS0618 // Type or member is obsolete
     }
 
     /// <summary>
-    /// Increases the life stage from <see cref="ComponentLifeStage.Added" /> to <see cref="ComponentLifeStage.Initialized" />,
+    /// Mono - Increases the life stage from <see cref="ComponentLifeStage.Added" /> to <see cref="ComponentLifeStage.Initialized" />,
     /// calling <see cref="Initialize" />.
     /// </summary>
-    internal void LifeInitialize<T>(EntityUid uid, T component, CompIdx idx) where T : IComponent
+    internal void LifeInitialize(EntityUid uid, Component component, CompIdx idx)
     {
         DebugTools.Assert(!_deleteSet.Contains(component));
         DebugTools.Assert(component.LifeStage == ComponentLifeStage.Added);
@@ -43,10 +43,10 @@ public partial class EntityManager
     }
 
     /// <summary>
-    /// Increases the life stage from <see cref="ComponentLifeStage.Initialized" /> to
+    /// Mono - Increases the life stage from <see cref="ComponentLifeStage.Initialized" /> to
     /// <see cref="ComponentLifeStage.Running" />, calling <see cref="Startup" />.
     /// </summary>
-    internal void LifeStartup<T>(EntityUid uid, T component, CompIdx idx) where T : IComponent
+    internal void LifeStartup(EntityUid uid, Component component, CompIdx idx)
     {
         DebugTools.Assert(!_deleteSet.Contains(component));
         DebugTools.Assert(component.LifeStage == ComponentLifeStage.Initialized);

@@ -9,6 +9,7 @@ using Robust.Shared.IoC;
 using Robust.Shared.Localization;
 using Robust.Shared.Map;
 using Robust.Shared.Maths;
+using Robust.Shared.Physics; // Mono
 using Robust.Shared.Serialization;
 using Robust.Shared.Serialization.Manager;
 using Robust.Shared.Serialization.Manager.Attributes;
@@ -250,8 +251,8 @@ namespace Robust.Shared.Prototypes
         private EntitySpawnPlan? _spawnPlan;
 
         // Mono Start
-        internal int CachedNetComponentCapacity =>
-            _spawnPlan is { } plan && plan.Source == Components ? plan.NetComponentCapacity : 0;
+        internal EntitySpawnPlan? CachedLoadPlan => _spawnPlan?.Source == Components ? _spawnPlan : null;
+        internal int CachedNetComponentCapacity => CachedLoadPlan?.NetComponentCapacity ?? 0;
         // Mono End
 
         /// <summary>
@@ -260,7 +261,7 @@ namespace Robust.Shared.Prototypes
         internal EntitySpawnPlan GetLoadPlan(IComponentFactory factory)
         {
             var plan = _spawnPlan;
-            if (plan == null || plan.Source != Components)
+            if (plan == null || plan.Source != Components || !plan.MatchesRegistry()) // Mono
                 _spawnPlan = plan = new EntitySpawnPlan(Components, factory);
 
             return plan;
@@ -332,6 +333,8 @@ namespace Robust.Shared.Prototypes
             var (entity, meta) = ent;
             entityManager.EnsureArchetypeChain(plan);
 
+            var prepare = serManager.IsServer && plan.PrepareServerSpawn(); // Mono
+
             var regs = plan.Registrations;
             var archetypeFrom = plan.ArchetypeFrom!;
             var archetypeTo = plan.ArchetypeTo!;
@@ -357,13 +360,24 @@ namespace Robust.Shared.Prototypes
 
                 // Mono Start
                 var component = factory is ComponentFactory componentFactory
-                    ? componentFactory.GetComponentForSpawn(reg)
+                    ? componentFactory.GetComponentForSpawn(reg, serManager.IsServer && plan.Generated[i] != null)
                     : factory.GetComponent(reg);
                 // Mono End
 #pragma warning disable CS0618 // Type or member is obsolete
                 component.Owner = entity;
 #pragma warning restore CS0618
-                CopyFromPlan(plan, i, ref component, serManager);
+                // Mono Start
+                if (component is FixturesComponent fixtures && plan.Generated[i] is FixturesComponent source)
+                {
+                    if (prepare)
+                        plan.Fixtures = PreparedFixtures.Create(source);
+
+                    if (plan.Fixtures == null || !plan.Fixtures.TryCopy(source, fixtures))
+                        CopyFromPlan(plan, i, ref component, serManager);
+                }
+                else
+                    CopyFromPlan(plan, i, ref component, serManager);
+                // Mono End
                 entityManager.AddComponentFromPlan(
                     entity,
                     component,
