@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
+using System.Diagnostics.CodeAnalysis; // Mono
 using JetBrains.Annotations;
 using Prometheus;
 using Robust.Server.GameStates;
@@ -14,6 +14,7 @@ using Robust.Shared.Exceptions;
 using Robust.Shared.GameObjects;
 using Robust.Shared.Input;
 using Robust.Shared.IoC;
+using Robust.Shared.Localization; // Mono
 using Robust.Shared.Log;
 using Robust.Shared.Network;
 using Robust.Shared.Network.Messages;
@@ -38,6 +39,7 @@ namespace Robust.Server.GameObjects
         [Dependency] private IReplayRecordingManager _replay = default!;
         [Dependency] private IServerNetManager _networkManager = default!;
         [Dependency] private IGameTiming _gameTiming = default!;
+        [Dependency] private ILocalizationManager _localization = default!; // Mono
         [Dependency] private IPlayerManager _playerManager = default!;
         [Dependency] private IConfigurationManager _configurationManager = default!;
 #if EXCEPTION_TOLERANCE
@@ -228,8 +230,68 @@ namespace Robust.Server.GameObjects
             _networkManager.ServerSendMessage(newMsg, targetConnection);
         }
 
-        private void HandleEntityNetworkMessage(MsgEntity message)
+        // Mono Start
+        internal int PendingMessageCount => _queue.Count;
+        internal const int MaxPendingMessages = 4096;
+        private const uint MaxTickLead = 150;
+
+        internal static bool IsAllowedTick(GameTick tick, GameTick current)
         {
+            return tick.Value <= (ulong) current.Value + MaxTickLead;
+        }
+
+        private bool TryGetMessageState(INetChannel channel,
+            [NotNullWhen(true)] out ICommonSession? player,
+            [NotNullWhen(true)] out SequencedMessageState? state)
+        {
+            player = null;
+            state = null;
+            return channel.IsConnected && _playerManager.TryGetSessionByChannel(channel, out player) &&
+                   ReferenceEquals(player.Channel, channel) &&
+                   _sequencedMessageStates.TryGetValue(player, out state) && !state.Rejected;
+        }
+
+        private bool ReserveMessage(INetChannel channel, SequencedMessageState state)
+        {
+            if (state.Pending >= MaxPendingMessages)
+            {
+                RejectMessages(channel, state, "net-input-queue-full");
+                return false;
+            }
+
+            state.Pending++;
+            return true;
+        }
+
+        private void ClearPending(INetChannel channel, SequencedMessageState state)
+        {
+            if (state.Pending == 0)
+                return;
+
+            _queue.RemoveWhere(channel, static (entry, sender) => ReferenceEquals(entry.msg.MsgChannel, sender));
+            state.Pending = 0;
+        }
+
+        private void RejectMessages(INetChannel channel, SequencedMessageState state, string reason)
+        {
+            state.Rejected = true;
+            ClearPending(channel, state);
+            channel.Disconnect(_localization.GetString(reason));
+        }
+
+        internal void HandleEntityNetworkMessage(MsgEntity message)
+        {
+            var channel = message.MsgChannel;
+            if (!TryGetMessageState(channel, out _, out var state))
+                return;
+
+            if (!IsAllowedTick(message.SourceTick, _gameTiming.CurTick))
+            {
+                RejectMessages(channel, state, "net-invalid-input-tick");
+                return;
+            }
+            // Mono End
+
             if (_logLateMsgs)
             {
                 var msgT = message.SourceTick;
@@ -247,23 +309,39 @@ namespace Robust.Server.GameObjects
                 }
             }
 
-            if (!QueueEntityNetworkMessage(message))
+            // Mono Start
+            // Preserve reliable stream order while still using SourceTick as the eligibility tick.
+            if (!state.Queue(message) || !ReserveMessage(channel, state))
                 return;
+            // Mono End
 
             // Tag each message with an increasing arrival number, so ties keep the order they came in
             _queue.Add((++_incomingMsgSequence, message));
         }
 
-        private void HandleInputCmds(MsgInputCmds message)
+        // Mono Start
+        internal void HandleInputCmds(MsgInputCmds message)
         {
-            if (!message.MsgChannel.IsConnected)
+            var channel = message.MsgChannel;
+            if (!TryGetMessageState(channel, out _, out var state))
                 return;
 
-            var player = _playerManager.GetSessionByChannel(message.MsgChannel);
-            ref var state = ref CollectionsMarshal.GetValueRefOrAddDefault(
-                _sequencedMessageStates,
-                player,
-                out _);
+            var current = _gameTiming.CurTick;
+            foreach (var command in message.Commands)
+            {
+                var valid = command switch
+                {
+                    FullInputCmdMessage input => IsAllowedTick(input.Tick, current),
+                    SequencedPredictiveEvent ev => IsAllowedTick(ev.Tick, current),
+                    _ => false,
+                };
+                if (!valid)
+                {
+                    RejectMessages(channel, state, "net-invalid-input-tick");
+                    return;
+                }
+            }
+            // Mono End
 
             // Commands repeat until acknowledged, so most are duplicates due to ping.
             var previous = message.PreviousSequence;
@@ -301,6 +379,10 @@ namespace Robust.Server.GameObjects
                 if (result == InputQueueResult.Duplicate)
                     continue;
 
+                // Mono Start
+                if (!ReserveMessage(channel, state))
+                    return;
+                // Mono End
                 var entityMsg = new MsgEntity
                 {
                     Type = EntityMessageType.SystemMessage,
@@ -323,42 +405,18 @@ namespace Robust.Server.GameObjects
             }
         }
 
-        private bool QueueEntityNetworkMessage(MsgEntity message)
-        {
-            if (message.Sequence == 0 || !message.MsgChannel.IsConnected)
-                return true;
-
-            var player = _playerManager.GetSessionByChannel(message.MsgChannel);
-            ref var state = ref CollectionsMarshal.GetValueRefOrAddDefault(
-                _sequencedMessageStates,
-                player,
-                out _);
-
-            // Preserve reliable stream order while still using SourceTick as the eligibility tick.
-            return state.Queue(message);
-        }
-
         private void DispatchEntityNetworkMessage(MsgEntity message)
         {
             // Don't try to retrieve the session if the client disconnected
-            if (!message.MsgChannel.IsConnected)
-            {
+            // Mono Start
+            if (!TryGetMessageState(message.MsgChannel, out var player, out var state))
                 return;
-            }
 
-            var player = _playerManager.GetSessionByChannel(message.MsgChannel);
-
-            if (message.Sequence != 0)
-            {
-                ref var state = ref CollectionsMarshal.GetValueRefOrAddDefault(
-                    _sequencedMessageStates,
-                    player,
-                    out _);
-
-                // Stale queued messages must not overwrite newer input state.
-                if (!state.MarkProcessed(message.Sequence))
-                    return;
-            }
+            state.Pending--;
+            // Stale queued messages must not overwrite newer input state.
+            if (message.Sequence != 0 && !state.MarkProcessed(message.Sequence))
+                return;
+            // Mono End
 
 #if EXCEPTION_TOLERANCE
             try
@@ -389,20 +447,29 @@ namespace Robust.Server.GameObjects
             switch (args.NewStatus)
             {
                 case SessionStatus.Connected:
-                    _sequencedMessageStates.Add(args.Session, default);
+                    _sequencedMessageStates.Add(args.Session, new()); // Mono
                     break;
 
                 case SessionStatus.Disconnected:
-                    _sequencedMessageStates.Remove(args.Session);
+                    // Mono Start
+                    if (_sequencedMessageStates.Remove(args.Session, out var state))
+                        ClearPending(args.Session.Channel, state);
+                    // Mono End
                     break;
             }
         }
 
         /// <summary>
+        /// Mono - Tracks pending messages and admission for the lifetime of a connection.
         /// Per-session state for preserving client sequence order through SourceTick scheduling.
         /// </summary>
-        internal struct SequencedMessageState
+        internal sealed class SequencedMessageState
         {
+            // Mono Start
+            public int Pending;
+            public bool Rejected;
+            // Mono End
+
             /// <summary>
             /// Every sequenced message up to and including this one has been dispatched to systems.
             /// Input commands and other messages arrive on separate channels, so later sequences can be
