@@ -148,6 +148,30 @@ namespace Robust.Shared.Utility
             Count = 0;
         }
 
+        // Mono Start
+        internal void RemoveWhere<TState>(TState state, Func<T, TState, bool> match)
+        {
+            var kept = 0;
+            for (var i = 0; i < Count; i++)
+            {
+                if (match(_heap[i], state))
+                    continue;
+
+                if (kept != i)
+                    _heap[kept] = _heap[i];
+                kept++;
+            }
+
+            if (kept == Count)
+                return;
+
+            Array.Clear(_heap, kept, Count - kept);
+            Count = kept;
+            for (var i = Count / 2; i > 0; i--)
+                _heap.Sink(i, Count, _comparer, shift: -1);
+        }
+        // Mono End
+
         public bool Contains(T item)
         {
             return GetItemIndex(item) >= 0;

@@ -12,6 +12,133 @@ using Robust.Shared.Utility;
 
 namespace Robust.Server.IntegrationTests.GameObjects
 {
+    // Mono Start
+    internal sealed class MessageAdmissionTest : Robust.UnitTesting.RobustIntegrationTest
+    {
+        private static FullInputCmdMessage Input(GameTick tick, uint sequence)
+        {
+            return new FullInputCmdMessage(tick, 0, new KeyFunctionId(0), BoundKeyState.Down,
+                NetCoordinates.Invalid, ScreenCoordinates.Invalid, NetEntity.Invalid) { InputSequence = sequence };
+        }
+
+        [Test]
+        public void TickLimit()
+        {
+            Assert.That(ServerEntityManager.IsAllowedTick(GameTick.Zero, new GameTick(200)), Is.True);
+            Assert.That(ServerEntityManager.IsAllowedTick(new GameTick(350), new GameTick(200)), Is.True);
+            Assert.That(ServerEntityManager.IsAllowedTick(new GameTick(351), new GameTick(200)), Is.False);
+            Assert.That(ServerEntityManager.IsAllowedTick(GameTick.MaxValue, GameTick.First), Is.False);
+            Assert.That(ServerEntityManager.IsAllowedTick(GameTick.MaxValue, GameTick.MaxValue - 1), Is.True);
+        }
+
+        [TestCase("entity")]
+        [TestCase("input")]
+        [TestCase("predictive")]
+        [TestCase("capacity")]
+        public async Task RejectAndClear(string kind)
+        {
+            await using var pair = await StartConnectedPair();
+            var (client, server) = pair;
+            await RunTicksSync(server, client, 5);
+            var channel = server.PlayerMan.Sessions.Single().Channel;
+            var manager = (ServerEntityManager) server.EntMan;
+            await server.WaitPost(() =>
+            {
+                var tick = server.Timing.CurTick + 150;
+                var batch = new MsgInputCmds { MsgChannel = channel };
+                batch.Commands.Add(Input(tick, 1));
+                manager.HandleInputCmds(batch);
+                manager.HandleInputCmds(batch);
+                Assert.That(manager.PendingMessageCount, Is.EqualTo(1));
+
+                var entity = new MsgEntity { MsgChannel = channel, SourceTick = tick };
+                manager.HandleEntityNetworkMessage(entity);
+                Assert.That(manager.PendingMessageCount, Is.EqualTo(2));
+                switch (kind)
+                {
+                    case "entity":
+                        manager.HandleEntityNetworkMessage(new MsgEntity { MsgChannel = channel, SourceTick = tick + 1 });
+                        break;
+                    case "capacity":
+                        for (var i = 2; i < ServerEntityManager.MaxPendingMessages; i++)
+                            manager.HandleEntityNetworkMessage(entity);
+                        manager.HandleInputCmds(batch);
+                        Assert.That(manager.PendingMessageCount, Is.EqualTo(ServerEntityManager.MaxPendingMessages));
+                        manager.HandleEntityNetworkMessage(entity);
+                        break;
+                    default:
+                        batch.Commands.Add(Input(tick, 2));
+                        batch.Commands.Add(kind == "input" ? Input(tick + 1, 3) :
+                            new SequencedPredictiveEvent { Tick = tick + 1, Sequence = 3 });
+                        manager.HandleInputCmds(batch);
+                        break;
+                }
+
+                manager.HandleEntityNetworkMessage(entity);
+                Assert.That(manager.PendingMessageCount, Is.Zero);
+            });
+            await RunTicksSync(server, client, 3);
+            Assert.That(channel.IsConnected, Is.False);
+        }
+
+        [Test]
+        public async Task OtherSessionStillDispatches()
+        {
+            await using var pair = await StartConnectedPair(userName: "First");
+            var (first, server) = pair;
+            await RunTicksSync(server, first, 5);
+            var rejected = server.PlayerMan.Sessions.Single().Channel;
+            var second = StartClient();
+            await ConnectClient(server, second, "Second");
+            await RunTicksSync(server, second, 5);
+            var kept = server.PlayerMan.Sessions.Single(s => s.Channel != rejected);
+            var manager = (ServerEntityManager) server.EntMan;
+            await server.WaitPost(() =>
+            {
+                var tick = server.Timing.CurTick;
+                manager.HandleEntityNetworkMessage(new MsgEntity { MsgChannel = rejected, SourceTick = tick + 100 });
+                manager.HandleInputCmds(new MsgInputCmds { MsgChannel = kept.Channel, Commands = { Input(tick + 2, 1) } });
+                Assert.That(manager.PendingMessageCount, Is.EqualTo(2));
+                manager.HandleEntityNetworkMessage(new MsgEntity { MsgChannel = rejected, SourceTick = tick + 151 });
+                Assert.That(manager.PendingMessageCount, Is.EqualTo(1));
+            });
+            await RunTicksSync(server, first, 5);
+            Assert.That(rejected.IsConnected, Is.False);
+            Assert.That(kept.Channel.IsConnected, Is.True);
+            Assert.That(manager.GetLastMessageSequence(kept), Is.EqualTo(1));
+            Assert.That(manager.PendingMessageCount, Is.Zero);
+            await server.WaitPost(() => manager.HandleEntityNetworkMessage(new MsgEntity
+            {
+                MsgChannel = kept.Channel,
+                SourceTick = server.Timing.CurTick + 100,
+            }));
+            Assert.That(manager.PendingMessageCount, Is.EqualTo(1));
+            await DisconnectClient(server, second);
+            Assert.That(manager.PendingMessageCount, Is.Zero);
+        }
+
+        [Test]
+        public void RemovalKeepsOtherSendersOrdered()
+        {
+            var keep = new Mock<INetChannel>().Object;
+            var drop = new Mock<INetChannel>().Object;
+            var queue = new PriorityQueue<(ulong arrival, MsgEntity msg)>(new ServerEntityManager.MessageSequenceComparer());
+            for (uint i = 0; i < 100; i++)
+            {
+                queue.Add((i, new MsgEntity { MsgChannel = i % 3 == 0 ? drop : keep, SourceTick = new GameTick(100 - i) }));
+            }
+
+            queue.RemoveWhere(drop, static (entry, channel) => ReferenceEquals(entry.msg.MsgChannel, channel));
+            for (var i = 99; i >= 0; i--)
+            {
+                if (i % 3 != 0)
+                    Assert.That(queue.Take().arrival, Is.EqualTo(i));
+            }
+            Assert.That(queue.Count, Is.Zero);
+        }
+    }
+    // Mono End
+
     internal sealed class ServerEntityNetworkManagerTest
     {
         [Test]
