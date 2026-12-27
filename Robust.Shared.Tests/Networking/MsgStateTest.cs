@@ -2,6 +2,7 @@
 using System.IO;
 using Lidgren.Network;
 using NUnit.Framework;
+using Robust.Shared.Network;
 using Robust.Shared.Network.Messages;
 using Robust.Shared.Utility;
 
@@ -10,6 +11,39 @@ namespace Robust.Shared.Tests.Networking;
 [TestFixture]
 internal sealed class MsgStateTest
 {
+    [TestCase(700)]
+    [TestCase(1232)]
+    public void DeliveryUsesEntireWindow(int mtu)
+    {
+        var window = NetUtility.GetWindowSize(NetDeliveryMethod.Unreliable);
+        var size = mtu * window;
+        while (size > 0 && !NetUtility.FitsUnreliableWindow(size, mtu))
+            size--;
+        Assert.That(size, Is.GreaterThan((mtu - 24) * window));
+
+        var state = new MsgState();
+        state.CheckSendWindow(size, mtu, false);
+        Assert.That(state.DeliveryMethod, Is.EqualTo(NetDeliveryMethod.Unreliable));
+        state.CheckSendWindow(size - NetEncryption.EncryptionOverhead, mtu, true);
+        Assert.That(state.ShouldSendReliably(), Is.False);
+        state.CheckSendWindow(size - NetEncryption.EncryptionOverhead + 1, mtu, true);
+        Assert.That(state.DeliveryMethod, Is.EqualTo(NetDeliveryMethod.ReliableUnordered));
+        state.CheckSendWindow(100, mtu, false);
+        Assert.That(state.ShouldSendReliably());
+    }
+
+    [Test]
+    public void DropsReportedPerConnection()
+    {
+        var first = new NetManager.StateDropCounter();
+        var second = new NetManager.StateDropCounter();
+        Assert.That(first.Record(0), Is.EqualTo(1));
+        for (var tick = 1; tick < 600; tick++)
+            Assert.That(first.Record(tick * 1000 / 60), Is.Zero);
+        Assert.That(second.Record(9999), Is.EqualTo(1));
+        Assert.That(first.Record(10000), Is.EqualTo(600));
+    }
+
     [TestCase(MsgState.CompressionThreshold, false, false)]
     [TestCase(MsgState.CompressionThreshold + 1, false, true)]
     [TestCase(212, true, false)]
