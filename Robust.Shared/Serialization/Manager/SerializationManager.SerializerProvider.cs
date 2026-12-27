@@ -455,6 +455,11 @@ public sealed partial class SerializationManager
                     return true;
             }
 
+            // Mono Start
+            if (!typeof(TType).IsGenericType)
+                return false;
+            // Mono End
+
             if (TryGetTypeSerializer(typeof(ITypeCopier<>), typeof(TType), out var rawCopier))
                 copier = (ITypeCopier<TType>) rawCopier;
 

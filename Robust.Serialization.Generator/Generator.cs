@@ -891,8 +891,11 @@ public class Generator : IIncrementalGenerator
                     {{instantiate}}
                     var source = this;
                     {{baseCopy}}
-                    if (serialization.TryCustomCopy(this, ref target, hookCtx, {{definition.HasHooks.ToString().ToLower()}}, context))
+                    // Mono Start
+                    if (serialization is not global::Robust.Shared.Serialization.Manager.SerializationManager &&
+                        serialization.TryCustomCopy(this, ref target, hookCtx, {{definition.HasHooks.ToString().ToLower()}}, context))
                         return;
+                    // Mono End
 
                     {{GetCopyBody(definition, "target")}}
                 }
