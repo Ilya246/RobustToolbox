@@ -6,6 +6,7 @@ using Lidgren.Network;
 // Mono Start
 using System.Collections.Concurrent;
 using Prometheus;
+using Robust.Shared.Network.Messages;
 // Mono End
 
 namespace Robust.Shared.Network;
@@ -67,6 +68,10 @@ public sealed partial class NetManager
         }
 
         var packet = BuildMessage(message, channel);
+        // Mono Start
+        if (message is MsgState state)
+            state.CheckSendWindow(packet.LengthBytes, channel.CurrentMtu, channel.Encryption != null);
+        // Mono End
         var method = message.DeliveryMethod;
         var seqChannel = message.SequenceChannel;
 
@@ -117,6 +122,22 @@ public sealed partial class NetManager
     }
 
     // Mono Start
+    internal struct StateDropCounter
+    {
+        private long _nextNotice;
+        private int _dropped;
+
+        public int Record(long now)
+        {
+            Interlocked.Increment(ref _dropped);
+            var next = Volatile.Read(ref _nextNotice);
+            if (now < next || Interlocked.CompareExchange(ref _nextNotice, now + 10_000, next) != next)
+                return 0;
+
+            return Interlocked.Exchange(ref _dropped, 0);
+        }
+    }
+
     private volatile bool _measureSends;
 
     private void OnSendMetricsChanged(bool enabled) => _measureSends = enabled;
@@ -146,6 +167,18 @@ public sealed partial class NetManager
 
         var length = item.Owner._measureSends ? item.Message.LengthBytes : -1; // Mono
         var result = channel.Connection.Peer.SendMessage(item.Message, channel.Connection, item.Method, item.SequenceChannel);
+        // Mono Start
+        if (result == NetSendResult.Dropped && item.Method == NetDeliveryMethod.Unreliable && item.RobustMessage is MsgState state)
+        {
+            var count = channel.StateDrops.Record(Environment.TickCount64);
+            if (count == 0)
+                return;
+
+            channel.Connection.GetSendQueueInfo(item.Method, item.SequenceChannel, out var window, out var free);
+            item.Owner._logger.Warning($"Lidgren MsgState drops on one connection: {count}. Last state: {state.MsgSize}B, MTU: {channel.CurrentMtu}B, free slots: {free}/{window}.");
+            return;
+        }
+        // Mono End
         if (result is not (NetSendResult.Sent or NetSendResult.Queued))
         {
             // Logging stack trace here won't be useful as it'll likely be thread pooled on production scenarios.

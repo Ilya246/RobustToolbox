@@ -56,6 +56,7 @@ namespace Robust.Shared.Network
 
             public ChannelWriter<EncryptChannelItem>? EncryptionChannel;
             public Task? EncryptionChannelTask;
+            public StateDropCounter StateDrops; // Mono
 
             /// <summary>
             ///     Creates a new instance of a NetChannel.

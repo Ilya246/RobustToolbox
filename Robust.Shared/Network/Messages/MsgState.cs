@@ -145,8 +145,18 @@ namespace Robust.Shared.Network.Messages
             MsgSize = buffer.LengthBytes;
         }
 
+        // Mono Start
+        internal void CheckSendWindow(int packetBytes, int mtu, bool encrypted)
+        {
+            var bytes = packetBytes + (encrypted ? NetEncryption.EncryptionOverhead : 0);
+            if (!ForceSendReliably && !NetUtility.FitsUnreliableWindow(bytes, mtu))
+                ForceSendReliably = true;
+        }
+        // Mono End
+
         /// <summary>
-        ///     Whether this state is sent reliably. Only forced states are: full state requests, and states for a client
+        /// Mono - States larger than the entire unreliable window also need reliable delivery.
+        ///     Whether this state is sent reliably. Other forced states are: full state requests, and states for a client
         ///     that has not acked for <see cref="CVars.NetForceAckThreshold"/> ticks.
         /// </summary>
         /// <remarks>
