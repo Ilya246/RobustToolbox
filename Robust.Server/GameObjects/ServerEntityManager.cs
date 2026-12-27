@@ -79,7 +79,7 @@ namespace Robust.Server.GameObjects
             // As such, we can reset the modified ticks to Zero,
             // which indicates "not different from client's own deserialization".
             // So the initial data for the component or even the creation doesn't have to be sent over the wire.
-            ClearTicks(entity, prototype);
+            ClearTicks(metadata, prototype, context == null ? prototype.CachedLoadPlan?.GetNetIds() : null); // Mono
             return entity;
         }
 
@@ -117,18 +117,21 @@ namespace Robust.Server.GameObjects
             }
         }
 
-        private void ClearTicks(EntityUid entity, EntityPrototype prototype)
+        // Mono Start
+        private void ClearTicks(MetaDataComponent metadata, EntityPrototype prototype, ushort[]? ids)
         {
-            foreach (var (netId, component) in GetNetComponents(entity))
+            foreach (var (netId, component) in metadata.NetComponents)
             {
                 // Make sure to ONLY get components that are defined in the prototype.
                 // Others could be instantiated directly by AddComponent (e.g. ContainerManager).
                 // And those aren't guaranteed to exist on the client, so don't clear them.
-                var compName = ComponentFactory.GetComponentName(netId);
-                if (prototype.Components.ContainsKey(compName))
+                if (ids != null
+                    ? ids.AsSpan().Contains(netId)
+                    : prototype.Components.ContainsKey(ComponentFactory.GetComponentName(netId)))
                     component.ClearTicks();
             }
         }
+        // Mono End
 
         internal override void SetLifeStage(MetaDataComponent meta, EntityLifeStage stage)
         {

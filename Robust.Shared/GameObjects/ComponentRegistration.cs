@@ -63,6 +63,7 @@ public sealed class ComponentRegistration
     }
 
     internal InjectionMode SpawnInjection;
+    internal Func<Component>? SpawnConstructor;
     // Mono End
 
     // Internal for sandboxing.

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
+using System.Reflection; // Mono
 using CommunityToolkit.HighPerformance;
 using JetBrains.Annotations;
 using Robust.Shared.GameStates;
@@ -310,18 +311,38 @@ namespace Robust.Shared.GameObjects
         }
 
         // Mono Start
-        internal IComponent GetComponentForSpawn(ComponentRegistration reg)
+        internal IComponent GetComponentForSpawn(ComponentRegistration reg, bool generated)
         {
             if (_typeFactory is not DynamicTypeFactory { DefaultDependencies: { } dependencies } factory)
                 return GetComponent(reg);
 
             var mode = reg.SpawnInjection;
+            if (generated && reg.SpawnConstructor is { } construct)
+            {
+                try
+                {
+                    return construct();
+                }
+                catch (Exception e)
+                {
+                    throw new TargetInvocationException(e);
+                }
+            }
+
             var component = (IComponent) factory.CreateInstanceUnchecked(reg.Type, inject: mode != ComponentRegistration.InjectionMode.Empty);
             if (mode == ComponentRegistration.InjectionMode.Unknown)
             {
                 reg.SpawnInjection = dependencies.HasEmptyInjector(reg.Type)
                     ? ComponentRegistration.InjectionMode.Empty
                     : ComponentRegistration.InjectionMode.Required;
+
+                if (generated && reg.SpawnInjection == ComponentRegistration.InjectionMode.Empty && reg.Type.IsSealed)
+                {
+                    var method = reg.Type.GetMethod(nameof(Serialization.ISerializationGenerated<>.StaticInstantiate),
+                        BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, Type.EmptyTypes);
+                    if (method?.ReturnType == reg.Type && !method.ContainsGenericParameters)
+                        reg.SpawnConstructor = method.CreateDelegate<Func<Component>>();
+                }
             }
 
             return component;

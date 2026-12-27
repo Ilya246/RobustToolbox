@@ -1,3 +1,4 @@
+using System; // Mono
 using System.Linq;
 using System.Numerics;
 using NUnit.Framework;
@@ -78,6 +79,60 @@ internal sealed class GridSplit_Tests
 
         mapSystem.DeleteMap(mapId);
     }
+
+    // Mono Start
+    [Test]
+    public void SplitExceptionDoesNotDisableSplittingOnOtherGrids()
+    {
+        var sim = RobustServerSimulation.NewSimulation()
+            .RegisterEntitySystems(factory => factory.LoadExtraSystemType<ThrowOnceOnSplitSystem>())
+            .InitializeInstance();
+        sim.Resolve<IConfigurationManager>().SetCVar(CVars.GridSplitting, true);
+        var maps = sim.Resolve<IEntityManager>().System<SharedMapSystem>();
+
+        void SplitNewGrid(MapId mapId)
+        {
+            var grid = maps.CreateGridEntity(mapId);
+            for (var x = 0; x < 3; x++)
+                maps.SetTile(grid, new Vector2i(x, 0), new Tile(1));
+
+            maps.SetTile(grid, new Vector2i(1, 0), Tile.Empty);
+        }
+
+        var firstMap = sim.CreateMap().MapId;
+        Assert.Throws<SimulatedSplitException>(() => SplitNewGrid(firstMap));
+
+        // The same server must still build split nodes and split a newly created grid.
+        var secondMap = sim.CreateMap().MapId;
+        SplitNewGrid(secondMap);
+        Assert.That(maps.GetAllGrids(secondMap).Count(), Is.EqualTo(2));
+
+        maps.DeleteMap(firstMap);
+        maps.DeleteMap(secondMap);
+    }
+
+    private sealed class SimulatedSplitException : Exception { }
+
+    private sealed partial class ThrowOnceOnSplitSystem : EntitySystem
+    {
+        private bool _thrown;
+
+        public override void Initialize()
+        {
+            base.Initialize();
+            SubscribeLocalEvent<GridSplitEvent>(OnSplit);
+        }
+
+        private void OnSplit(ref GridSplitEvent ev)
+        {
+            if (_thrown)
+                return;
+
+            _thrown = true;
+            throw new SimulatedSplitException();
+        }
+    }
+    // Mono End
 
     [Test]
     public void CVarDisabledNoSplit()

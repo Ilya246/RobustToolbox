@@ -255,10 +255,29 @@ namespace Robust.Server.Physics
                 return;
             }
 
+            // Mono Start
+            // The guard is shared by all grids, even if a split event handler throws.
             _isSplitting = true;
+            try
+            {
+                CheckSplitsCore(uid, dirtyNodes, grid, splitComp);
+            }
+            finally
+            {
+                _isSplitting = false;
+                _splitGrids.Clear();
+                _splitFrontier.Clear();
+                _splitGridSizes.Clear();
+            }
+
+            SendNodeDebug(uid);
+        }
+
+        private void CheckSplitsCore(EntityUid uid, HashSet<ChunkSplitNode> dirtyNodes,
+            MapGridComponent grid, GridSplitNodeComponent splitComp)
+        // Mono End
+        {
             Log.Debug($"Started split check for {ToPrettyString(uid)}");
-            _splitFrontier.Clear();
-            _splitGrids.Clear();
 
             while (dirtyNodes.Count > 0)
             {
@@ -300,7 +319,6 @@ namespace Robust.Server.Physics
 
                 // We'll leave the biggest group as the original grid
                 // anything smaller gets split off.
-                _splitGridSizes.Clear();
                 foreach (var sizeGroup in grids)
                 {
                     var tileCount = 0;
@@ -451,11 +469,7 @@ namespace Robust.Server.Physics
                 Log.Debug($"Split {grids.Count} grids in {sw.Elapsed}");
             }
 
-            _splitGrids.Clear();
-            _splitFrontier.Clear();
             Log.Debug($"Stopped split check for {ToPrettyString(uid)}");
-            _isSplitting = false;
-            SendNodeDebug(oldGridUid);
         }
 
         private void GenerateSplitNodes(EntityUid gridUid, MapGridComponent grid)
