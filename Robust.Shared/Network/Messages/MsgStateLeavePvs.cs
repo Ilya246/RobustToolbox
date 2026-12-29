@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using Lidgren.Network;
 using Robust.Shared.GameObjects;
-using Robust.Shared.Log;
+using System.IO; // Mono
 using Robust.Shared.Serialization;
 using Robust.Shared.Timing;
 
@@ -25,42 +25,53 @@ public sealed class MsgStateLeavePvs : NetMessage
 
     public override void ReadFromBuffer(NetIncomingMessage buffer, IRobustSerializer serializer)
     {
-        Tick = buffer.ReadGameTick();
-        var length = buffer.ReadInt32();
+        // Mono Start
+        Tick = new GameTick(ReadValue(buffer));
+        ReadEntities(buffer, Entities);
+        ReadEntities(buffer, ChunkEntities);
+    }
 
-        buffer.AssertAtLeastSize(length * NetMessageExt.SizeOfNetEntity);
-        Entities = new(length);
+    private static uint ReadValue(NetIncomingMessage buffer)
+    {
+        var start = buffer.PositionInBytes;
+        if (!buffer.ReadVariableUInt32(out var value) || buffer.PositionInBytes - start > 5)
+            throw new InvalidDataException();
+        return value;
+    }
 
-        for (int i = 0; i < length; i++)
+    private static void ReadEntities(NetIncomingMessage buffer, List<NetEntity> entities)
+    {
+        var count = (int) ReadValue(buffer);
+        buffer.AssertAtLeastSize(count);
+        entities.Clear();
+        entities.EnsureCapacity(count);
+        var id = 0;
+        for (var i = 0; i < count; i++)
         {
-            Entities.Add(buffer.ReadNetEntity());
-        }
-
-        length = buffer.ReadInt32();
-        buffer.AssertAtLeastSize(length * NetMessageExt.SizeOfNetEntity);
-        ChunkEntities = new(length);
-
-        for (int i = 0; i < length; i++)
-        {
-            ChunkEntities.Add(buffer.ReadNetEntity());
+            var delta = ReadValue(buffer);
+            id = unchecked(id + ((int) (delta >> 1) ^ -(int) (delta & 1)));
+            entities.Add(new NetEntity(id));
         }
     }
 
     public override void WriteToBuffer(NetOutgoingMessage buffer, IRobustSerializer serializer)
     {
-        buffer.Write(Tick);
-        buffer.Write(Entities.Count);
-        foreach (var ent in Entities)
-        {
-            buffer.Write(ent);
-        }
+        buffer.WriteVariableUInt32(Tick.Value);
+        WriteEntities(buffer, Entities);
+        WriteEntities(buffer, ChunkEntities);
+    }
 
-        buffer.Write(ChunkEntities.Count);
-        foreach (var ent in ChunkEntities)
+    private static void WriteEntities(NetOutgoingMessage buffer, List<NetEntity> entities)
+    {
+        buffer.WriteVariableUInt32((uint) entities.Count);
+        var previous = 0;
+        foreach (var entity in entities)
         {
-            buffer.Write(ent);
+            buffer.WriteVariableInt32(unchecked(entity.Id - previous));
+            previous = entity.Id;
         }
     }
+    // Mono End
 
     public override NetDeliveryMethod DeliveryMethod => NetDeliveryMethod.ReliableUnordered;
 }

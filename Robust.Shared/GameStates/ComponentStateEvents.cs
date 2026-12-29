@@ -50,6 +50,11 @@ namespace Robust.Shared.GameStates
         /// </summary>
         public bool ExcludeReplays;
 
+        /// <summary>
+        /// Mono - No change for this recipient. Keep the component in its baseline state.
+        /// </summary>
+        internal bool SkipDelta;
+
         public ComponentGetState(ICommonSession? player, GameTick fromTick)
         {
             Player = player;

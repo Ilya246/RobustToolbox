@@ -7,6 +7,7 @@ using Robust.Shared.Enums;
 using Robust.Shared.GameObjects;
 using Robust.Shared.GameStates;
 using Robust.Shared.Map;
+using Robust.Shared.Network.Messages; // Mono
 using Robust.Shared.Player;
 using Robust.Shared.Timing;
 using Robust.Shared.Utility;
@@ -51,6 +52,8 @@ internal sealed partial class PvsSystem
         else
             GetAllEntityStates(session);
 
+        session.DeliveryHint = GetDeliveryHint(session); // Mono
+
         _playerManager.GetPlayerStates(session.FromTick, session.PlayerStates);
         GetDeletions(session);
 
@@ -67,6 +70,34 @@ internal sealed partial class PvsSystem
 
         return state;
     }
+
+    // Mono Start
+    private MsgState.DeliveryHint GetDeliveryHint(PvsSession session)
+    {
+        if (!CullingEnabled || session.DisableCulling || session.ForceSendReliably || _reliableEntryThreshold <= 0
+            || session.LastClientAck == GameTick.Zero || session.States.Count == 0)
+            return MsgState.DeliveryHint.Default;
+
+        var now = _gameTiming.CurTick;
+        var recentAck = now <= session.ClientAckReceivedAt + 2;
+        var confirmed = session.FromTick == session.LastClientAck;
+        if (recentAck && session.ClientAckReceivedAt > session.LastClientAck + 1 && now <= session.LastClientAck + 10)
+        {
+            if (session.Budget.EnterCount >= _reliableEntryThreshold)
+                return MsgState.DeliveryHint.Entry;
+
+            if (confirmed && session.Budget.EnteringSent <= 1 && session.EmptyState is { } previous
+                && previous.ToSequence + 1 == now && previous.LastProcessedInput == Math.Max(session.LastInput, session.LastMessage))
+                return MsgState.DeliveryHint.Sparse;
+        }
+
+        if (confirmed && !recentAck && now >= session.LastClientAck + 6
+            && session.Budget.EnteringSent - session.Budget.EnterCount >= _reliableEntryThreshold)
+            return MsgState.DeliveryHint.Recovery;
+
+        return MsgState.DeliveryHint.Default;
+    }
+    // Mono End
 
     private void GetDeletions(PvsSession session)
     {

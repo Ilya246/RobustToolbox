@@ -126,6 +126,11 @@ namespace Robust.Client.GameStates
         public int PredictTickBias { get; private set; }
         public float PredictLagBias { get; private set; }
 
+        // Mono Start
+        private int _lagTicks;
+        private GameTick _lastPredictionTarget;
+        // Mono End
+
         public int StateBufferMergeThreshold { get; private set; }
 
         private uint _lastProcessedInput;
@@ -256,6 +261,10 @@ namespace Robust.Client.GameStates
             _detachedDirtyComponents.Clear();
             _timing.CurTick = GameTick.Zero;
             _timing.LastRealTick = GameTick.Zero;
+            // Mono Start
+            _lagTicks = 0;
+            _lastPredictionTarget = GameTick.Zero;
+            // Mono End
             _lastProcessedInput = 0;
             _nextInputCmdSeq = 1;
             _pendingInputs.Clear();
@@ -496,19 +505,7 @@ namespace Robust.Client.GameStates
                     continue;
                 }
 
-                try
-                {
-                    ResetPredictedEntities();
-                }
-                catch (Exception e)
-                {
-                    // avoid exception spam from repeatedly trying to reset the same entity.
-                    _entitySystemManager.GetEntitySystem<ClientDirtySystem>().Reset();
-                    _runtimeLog.LogException(e, "ResetPredictedEntities");
-#if !EXCEPTION_TOLERANCE
-                    throw;
-#endif
-                }
+                ResetPredictionForState(); // Mono
 
                 // If we were waiting for a new state, we are now applying it.
                 if (curState.FromSequence == GameTick.Zero)
@@ -600,6 +597,7 @@ namespace Robust.Client.GameStates
             {
                 // Failed to process even a single tick. Chances are the tick buffer is empty, either because of
                 // networking issues or because the server is dead. This will functionally freeze the client-side simulation.
+                _entitySystemManager.GetEntitySystem<TransformSystem>().InterpolationStalled = true; // Mono
                 return;
             }
 
@@ -620,20 +618,57 @@ namespace Robust.Client.GameStates
             DebugTools.Assert(_timing.InSimulation);
 
             var ping = (_network.ServerChannel?.Ping ?? 0) / 1000f + PredictLagBias; // seconds.
-            var lagTickCount = Math.Ceiling(_timing.TickRate * ping / _timing.TimeScale);
-            var predictionTarget = _timing.LastProcessedTick + (uint)(_processor.TargetBufferSize + lagTickCount + PredictTickBias);
+            // Mono Start
+            _lagTicks = PredictionLagTicks(_timing.TickRate * ping / _timing.TimeScale, _lagTicks);
+            var predictionTarget = _timing.LastProcessedTick + (uint)(_processor.TargetBufferSize + _lagTicks + PredictTickBias);
 
             if (IsPredictionEnabled)
             {
+                if (_timing.LastProcessedTick > _timing.LastRealTick)
+                {
+                    if (PredictionNeedsResetting)
+                        ResetPredictionForState();
+                    _timing.CurTick = _timing.LastRealTick;
+                }
+
+                if (predictionTarget == _lastPredictionTarget)
+                    _entitySystemManager.GetEntitySystem<TransformSystem>().RepeatedPrediction = true;
+                _lastPredictionTarget = predictionTarget;
                 PredictionNeedsResetting = true;
                 PredictTicks(predictionTarget);
             }
+            // Mono End
 
             using (_prof.Group("Tick"))
             {
                 _entities.TickUpdate((float)_timing.TickPeriod.TotalSeconds, noPredictions: !IsPredictionEnabled, histogram: null);
             }
         }
+
+        // Mono Start
+        internal static int PredictionLagTicks(double ticks, int previous)
+        {
+            var rounded = (int) Math.Ceiling(ticks);
+            return previous == rounded + 1 && rounded - ticks < 0.125 ? previous : rounded;
+        }
+
+        private void ResetPredictionForState()
+        {
+            try
+            {
+                ResetPredictedEntities();
+            }
+            catch (Exception e)
+            {
+                // avoid exception spam from repeatedly trying to reset the same entity.
+                _entitySystemManager.GetEntitySystem<ClientDirtySystem>().Reset();
+                _runtimeLog.LogException(e, "ResetPredictedEntities");
+#if !EXCEPTION_TOLERANCE
+                throw;
+#endif
+            }
+        }
+        // Mono End
 
         public void RequestFullState(NetEntity? missingEntity = null, GameTick? tick = null)
         {

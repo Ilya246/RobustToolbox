@@ -10,6 +10,7 @@ using Lidgren.Network;
 using Robust.Shared.Asynchronous;
 using Robust.Shared.IoC;
 using Robust.Shared.Network;
+using Robust.Shared.Network.Messages; // Mono
 using Robust.Shared.Player;
 using Robust.Shared.Serialization;
 using Robust.Shared.Timing;
@@ -267,7 +268,16 @@ namespace Robust.UnitTesting
                 if (!channel.IsConnected)
                     throw new InvalidOperationException("Channel is not connected!");
 
-                channel.OtherChannel.TryWrite(SerializeNetMessage(message, channel.RemoteUid));
+                // Mono Start
+                var packet = SerializeNetMessage(message, channel.RemoteUid);
+                if (message is MsgState state)
+                {
+                    state.CheckSendWindow(state.MsgSize, channel.CurrentMtu, false);
+                    state.Accepted = channel.OtherChannel.TryWrite(packet);
+                    return;
+                }
+                channel.OtherChannel.TryWrite(packet);
+                // Mono End
             }
 
             public void ServerSendToMany(NetMessage message, List<INetChannel> recipients)

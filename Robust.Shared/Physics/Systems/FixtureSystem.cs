@@ -35,6 +35,7 @@ namespace Robust.Shared.Physics.Systems
         {
             base.Initialize();
 
+            EntityManager.ComponentFactory.RegisterNetworkedFields<FixturesComponent>(nameof(FixturesComponent.Fixtures)); // Mono
             SubscribeLocalEvent<FixturesComponent, ComponentShutdown>(OnShutdown);
             SubscribeLocalEvent<FixturesComponent, ComponentGetState>(OnGetState);
             SubscribeLocalEvent<FixturesComponent, ComponentHandleState>(OnHandleState);
@@ -258,6 +259,41 @@ namespace Robust.Shared.Physics.Systems
 
         private void OnGetState(EntityUid uid, FixturesComponent component, ref ComponentGetState args)
         {
+            // Mono Start
+            if (args.FromTick > component.CreationTick &&
+                args.FromTick >= component.LastUnclassifiedDirty &&
+                TryComp(uid, out MapGridComponent? grid) &&
+                args.FromTick >= grid.LastCulledFixtureChange && grid.FixtureHistory.Count > 0)
+            {
+                var delta = new GridFixtureDeltaState();
+                for (var i = grid.FixtureHistory.Count - 1; i >= 0; i--)
+                {
+                    var (tick, id) = grid.FixtureHistory[i];
+                    if (tick <= args.FromTick)
+                        break;
+
+                    if (!component.Fixtures.TryGetValue(id, out var fixture))
+                    {
+                        delta.Removed.Add(id);
+                        continue;
+                    }
+
+                    if (delta.Changed.ContainsKey(id))
+                        continue;
+
+                    var copy = new Fixture();
+                    fixture.CopyTo(copy);
+                    delta.Changed.Add(id, copy);
+                }
+
+                if (delta.Changed.Count + delta.Removed.Count < component.FixtureCount)
+                {
+                    args.State = delta;
+                    return;
+                }
+            }
+            // Mono End
+
             var copied = new Dictionary<string, Fixture>(component.Fixtures.Count);
 
             foreach (var (id, fixture) in component.Fixtures)
@@ -275,8 +311,12 @@ namespace Robust.Shared.Physics.Systems
 
         private void OnHandleState(EntityUid uid, FixturesComponent component, ref ComponentHandleState args)
         {
-            if (args.Current is not FixtureManagerComponentState state)
+            // Mono Start
+            var delta = args.Current as GridFixtureDeltaState;
+            var incoming = delta?.Changed ?? (args.Current as FixtureManagerComponentState)?.Fixtures;
+            if (incoming == null)
                 return;
+            // Mono End
 
             if (!TryComp(uid, out PhysicsComponent? physics))
             {
@@ -289,10 +329,12 @@ namespace Robust.Shared.Physics.Systems
             var computeProperties = false;
 
             // Given a bunch of data isn't serialized need to sort of re-initialise it
-            var newFixtures = new Dictionary<string, Fixture>(state.Fixtures.Count);
+            // Mono Start
+            var newFixtures = new Dictionary<string, Fixture>(incoming.Count);
 
-            foreach (var (id, fixture) in state.Fixtures)
+            foreach (var (id, fixture) in incoming)
             {
+                // Mono End
                 var newFixture = new Fixture();
                 fixture.CopyTo(newFixture);
                 newFixtures.Add(id, newFixture);
@@ -323,13 +365,24 @@ namespace Robust.Shared.Physics.Systems
             }
 
             // Remove old fixtures
-            foreach (var (existingId, existing) in component.Fixtures)
+            // Mono Start
+            if (delta != null)
             {
-                if (!newFixtures.ContainsKey(existingId))
+                foreach (var id in delta.Removed)
                 {
-                    toRemoveFixtures.Add((existingId, existing));
+                    if (component.Fixtures.TryGetValue(id, out var existing))
+                        toRemoveFixtures.Add((id, existing));
                 }
             }
+            else
+            {
+                foreach (var (existingId, existing) in component.Fixtures)
+                {
+                    if (!newFixtures.ContainsKey(existingId))
+                        toRemoveFixtures.Add((existingId, existing));
+                }
+            }
+            // Mono End
 
             // TODO add a DestroyFixture() override that takes in a list.
             // reduced broadphase lookups
@@ -423,6 +476,30 @@ namespace Robust.Shared.Physics.Systems
 
             return manager.FixtureCount;
         }
+
+        // Mono Start
+        [Serializable, NetSerializable]
+        private sealed class GridFixtureDeltaState : ComponentState, IComponentDeltaState<FixtureManagerComponentState>
+        {
+            public Dictionary<string, Fixture> Changed = new();
+            public HashSet<string> Removed = new();
+
+            public void ApplyToFullState(FixtureManagerComponentState state)
+            {
+                foreach (var id in Removed)
+                    state.Fixtures.Remove(id);
+                foreach (var (id, fixture) in Changed)
+                    state.Fixtures[id] = fixture;
+            }
+
+            public FixtureManagerComponentState CreateNewFullState(FixtureManagerComponentState state)
+            {
+                var copy = new FixtureManagerComponentState { Fixtures = new(state.Fixtures) };
+                ApplyToFullState(copy);
+                return copy;
+            }
+        }
+        // Mono End
 
         [Serializable, NetSerializable]
         private sealed class FixtureManagerComponentState : ComponentState

@@ -69,6 +69,12 @@ public sealed partial class MapGridComponent : Component
     [ViewVariables]
     internal readonly List<(GameTick tick, Vector2i indices)> ChunkDeletionHistory = new();
 
+    // Mono Start
+    internal GameTick LastCulledChunkDeletion;
+    internal GameTick LastCulledFixtureChange;
+    internal List<(GameTick Tick, string Id)> FixtureHistory = new();
+    // Mono End
+
     /// <summary>
     /// Last game tick that the map was modified.
     /// </summary>

@@ -7,6 +7,7 @@ using Robust.Shared.Physics.Dynamics;
 using Robust.Shared.Physics.Systems;
 using Robust.Shared.Serialization.Manager.Attributes;
 using Robust.Shared.ViewVariables;
+using Robust.Shared.Timing; // Mono
 
 namespace Robust.Shared.Physics
 {
@@ -16,9 +17,14 @@ namespace Robust.Shared.Physics
     /// <remarks>
     /// In its own component to decrease physics comp state size significantly.
     /// </remarks>
+    // Mono Start
     [RegisterComponent, NetworkedComponent]
-    public sealed partial class FixturesComponent : Component
+    public sealed partial class FixturesComponent : Component, IComponentDelta
     {
+        public GameTick LastUnclassifiedDirty { get; set; }
+        public GameTick[] LastModifiedFields { get; set; } = default!;
+        // Mono End
+
         // This is a snowflake component whose main job is making physics states smaller for massive bodies
         // (e.g. grids)
         // Content generally shouldn't care about its existence.

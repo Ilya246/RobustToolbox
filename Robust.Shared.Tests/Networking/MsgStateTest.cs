@@ -33,6 +33,37 @@ internal sealed class MsgStateTest
     }
 
     [Test]
+    public void EntryWindowReservesReliableCapacity()
+    {
+        Assert.That(MsgState.FitsReliableWindow(1024, 1232, 64, 49, MsgState.DeliveryHint.Entry), Is.True);
+        Assert.That(MsgState.FitsReliableWindow(1024, 1232, 64, 48, MsgState.DeliveryHint.Entry), Is.False);
+        Assert.That(MsgState.FitsReliableWindow(2048, 1232, 64, 49, MsgState.DeliveryHint.Entry), Is.False);
+        Assert.That(MsgState.FitsReliableWindow(2048, 1232, 64, -2, MsgState.DeliveryHint.Entry), Is.False);
+        Assert.That(MsgState.FitsReliableWindow(20000, 1232, 64, 64, MsgState.DeliveryHint.Entry), Is.False);
+        Assert.That(MsgState.FitsReliableWindow(13616, 1232, 64, 64, MsgState.DeliveryHint.Recovery), Is.True);
+        Assert.That(MsgState.FitsReliableWindow(13616, 1232, 64, 54, MsgState.DeliveryHint.Recovery), Is.False);
+        Assert.That(MsgState.FitsReliableWindow(1200, 1232, 64, 64, MsgState.DeliveryHint.Sparse), Is.True);
+        Assert.That(MsgState.FitsReliableWindow(1201, 1232, 64, 64, MsgState.DeliveryHint.Sparse), Is.False);
+        var state = new MsgState { Hint = MsgState.DeliveryHint.Entry };
+        state.CheckSendWindow(45, 1232, false);
+        Assert.That(state.ShouldSendReliably(), Is.False);
+        state.CheckSendWindow(2048, 1232, true);
+        Assert.That(state.ShouldSendReliably(), Is.True);
+    }
+
+    [Test]
+    public void ConsecutiveLeaveIdsUseOneByteEach()
+    {
+        var message = new MsgStateLeavePvs { Tick = new(123456) };
+        for (var i = 40000; i < 40500; i++)
+            message.Entities.Add(new(i));
+        var peer = new NetPeer(new NetPeerConfiguration(nameof(MsgStateTest)));
+        var buffer = peer.CreateMessage();
+        message.WriteToBuffer(buffer, null!);
+        Assert.That(buffer.LengthBytes, Is.EqualTo(508));
+    }
+
+    [Test]
     public void DropsReportedPerConnection()
     {
         var first = new NetManager.StateDropCounter();

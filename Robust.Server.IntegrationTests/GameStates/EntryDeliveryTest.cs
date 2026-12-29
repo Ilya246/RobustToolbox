@@ -1,0 +1,124 @@
+// Mono Start
+using System.Numerics;
+using NUnit.Framework;
+using Robust.Client.GameStates;
+using Robust.Server.GameStates;
+using Robust.Shared;
+using Robust.Shared.GameObjects;
+using Robust.Shared.Map;
+using Robust.Shared.Network.Messages;
+using Robust.Shared.Timing;
+using Robust.UnitTesting;
+using Is = Robust.UnitTesting.Is;
+
+namespace Robust.Server.IntegrationTests.GameStates;
+
+public sealed class EntryDeliveryTest : RobustIntegrationTest
+{
+    [TestCase(16, 3, 50, true)]
+    [TestCase(16, 1, 50, false)]
+    [TestCase(16, 3, 15, false)]
+    [TestCase(0, 3, 50, false)]
+    [TestCase(16, 11, 50, false)]
+    public async Task DelayedEntry(int threshold, int delay, int count, bool reliable)
+    {
+        await using var pair = await StartConnectedPair();
+        var (client, server) = pair;
+        await RunTicksSync(server, client, 10);
+        var pvs = server.System<PvsSystem>();
+        var session = server.PlayerMan.Sessions.First();
+        EntityUid map = default;
+        await server.WaitPost(() =>
+        {
+            server.CfgMan.SetCVar(CVars.NetPVS, true);
+            server.CfgMan.SetCVar(CVars.NetPvsAsync, false);
+            server.CfgMan.SetCVar("net.pvs_reliable_entry_threshold", threshold);
+            map = server.System<SharedMapSystem>().CreateMap();
+            var player = server.EntMan.SpawnAttachedTo(null, new EntityCoordinates(map, default));
+            server.PlayerMan.SetAttachedEntity(session, player);
+            server.PlayerMan.JoinGame(session);
+        });
+        await RunTicksSync(server, client, 20);
+        await server.WaitRunTicks(delay + 1);
+        var data = pvs.PlayerData[session];
+        var tick = server.Timing.CurTick;
+        var ack = tick - (uint) delay;
+        var entities = new EntityUid[count];
+        await server.WaitPost(() =>
+        {
+            pvs.OnClientAck(session, ack);
+            for (var i = 0; i < count; i++)
+                entities[i] = server.EntMan.SpawnAttachedTo(null, new EntityCoordinates(map, new Vector2(i / 10f, i % 5)));
+        });
+        await server.WaitRunTicks(1);
+        Assert.That(data.Budget.EnterCount, Is.EqualTo(count));
+        Assert.That(data.LastReceivedAck, Is.EqualTo(reliable ? tick : ack));
+        Assert.That(data.LastClientAck, Is.EqualTo(ack));
+        await server.WaitRunTicks(1);
+        Assert.That(data.Budget.EnteringSent, Is.EqualTo(reliable ? 0 : count));
+        if (delay == 1)
+        {
+            await server.WaitRunTicks(4);
+            Assert.That(data.Budget.EnterCount, Is.Zero);
+            Assert.That(data.DeliveryHint, Is.EqualTo(MsgState.DeliveryHint.Recovery));
+            var recovery = server.Timing.CurTick - 1;
+            Assert.That(data.LastReceivedAck, Is.EqualTo(recovery));
+            await server.WaitPost(() =>
+            {
+                for (var i = 0; i < count; i++)
+                    server.EntMan.SpawnAttachedTo(null, new EntityCoordinates(map, new Vector2(i / 10f, i % 5)));
+            });
+            await server.WaitRunTicks(8);
+            Assert.That(data.LastReceivedAck, Is.EqualTo(recovery));
+            Assert.That(data.Budget.EnteringSent, Is.EqualTo(count));
+        }
+        await RunTicksSync(server, client, 20);
+        Assert.That(data.LastClientAck, Is.GreaterThan(tick));
+        if (!reliable)
+            return;
+
+        await server.WaitRunTicks(4);
+        var update = server.Timing.CurTick;
+        await server.WaitPost(() =>
+        {
+            pvs.OnClientAck(session, update - 3);
+            var transforms = server.System<SharedTransformSystem>();
+            for (var i = 0; i < count; i++)
+                transforms.SetLocalPosition(entities[i], new Vector2(i / 10f + 1, i % 5 + 0.375f));
+        });
+        await server.WaitRunTicks(1);
+        Assert.That(data.Budget.EnteringSent, Is.Zero);
+        Assert.That(data.DeliveryHint, Is.EqualTo(MsgState.DeliveryHint.Sparse));
+        Assert.That(data.LastReceivedAck, Is.EqualTo(update));
+        await server.WaitRunTicks(1);
+        Assert.That(data.DeliveryHint, Is.EqualTo(MsgState.DeliveryHint.Default));
+        Assert.That(data.EmptyState, Is.Not.Null);
+    }
+
+    [Test]
+    public async Task LeaveDeltaPreservesOrderAndGroups()
+    {
+        await using var pair = await StartConnectedPair();
+        var (client, server) = pair;
+        await RunTicksSync(server, client, 10);
+        var message = new MsgStateLeavePvs
+        {
+            Tick = new GameTick(123456),
+            Entities = Enumerable.Range(40000, 500).Select(i => new NetEntity(i)).ToList(),
+            ChunkEntities = [new NetEntity(140000), new NetEntity(77000), new NetEntity(16999999)]
+        };
+        MsgStateLeavePvs? received = null;
+        var states = client.ResolveDependency<IClientGameStateManager>();
+        await client.WaitPost(() => states.PvsLeave += OnLeave);
+        await server.WaitPost(() => server.NetMan.ServerSendMessage(message, server.PlayerMan.Sessions.First().Channel));
+        await client.WaitRunTicks(1);
+        await client.WaitPost(() => states.PvsLeave -= OnLeave);
+        Assert.That(received, Is.Not.Null);
+        Assert.That(received!.Tick, Is.EqualTo(message.Tick));
+        Assert.That(received.Entities, Is.EqualTo(message.Entities));
+        Assert.That(received.ChunkEntities, Is.EqualTo(message.ChunkEntities));
+
+        void OnLeave(MsgStateLeavePvs packet) => received = packet;
+    }
+}
+// Mono End

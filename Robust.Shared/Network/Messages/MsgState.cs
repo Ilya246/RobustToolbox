@@ -6,6 +6,7 @@ using Robust.Shared.GameObjects;
 using Robust.Shared.GameStates;
 using Robust.Shared.Serialization;
 using Robust.Shared.Utility;
+using Robust.Shared.Timing; // Mono
 
 #nullable disable
 
@@ -30,8 +31,25 @@ namespace Robust.Shared.Network.Messages
 
         internal bool ForceSendReliably;
 
+        // Mono Start
+        internal enum DeliveryHint : byte
+        {
+            Default,
+            Sparse,
+            Entry,
+            Recovery,
+        }
+
+        internal DeliveryHint Hint;
+        internal bool Accepted;
+        // Mono End
+
         public override int EstimateBufferSize()
         {
+            // Mono Start
+            if (State != null)
+                return 17;
+            // Mono End
             var uncompressedLength = (int) StateStream.Length;
             // We have no idea what the compressed size will be but we'll try and guess slightly over
             // mostly want to avoid a small initial size and then immediately copying.
@@ -66,6 +84,17 @@ namespace Robust.Shared.Network.Messages
         {
             MsgSize = buffer.LengthBytes;
             var uncompressedLength = buffer.ReadVariableInt32();
+            // Mono Start
+            if (uncompressedLength == 0)
+            {
+                var to = buffer.ReadVariableUInt32();
+                var age = buffer.ReadVariableUInt32();
+                var input = buffer.ReadVariableUInt32();
+                State = new GameState(new GameTick(to - age), new GameTick(to), input,
+                    Array.Empty<EntityState>(), Array.Empty<SessionState>(), Array.Empty<NetEntity>());
+                return;
+            }
+            // Mono End
             var compressedLength = buffer.ReadVariableInt32();
             MemoryStream finalStream;
 
@@ -104,6 +133,19 @@ namespace Robust.Shared.Network.Messages
 
         public override void WriteToBuffer(NetOutgoingMessage buffer, IRobustSerializer serializer)
         {
+            // Mono Start
+            if (State != null)
+            {
+                DebugTools.Assert(StateStream.Length == 0);
+                buffer.WriteVariableInt32(0);
+                buffer.WriteVariableUInt32(State.ToSequence.Value);
+                buffer.WriteVariableUInt32(State.ToSequence.Value - State.FromSequence.Value);
+                buffer.WriteVariableUInt32(State.LastProcessedInput);
+                HasWritten = true;
+                MsgSize = buffer.LengthBytes;
+                return;
+            }
+            // Mono End
             buffer.WriteVariableInt32((int)StateStream.Length);
 
             // We compress the state.
@@ -146,16 +188,35 @@ namespace Robust.Shared.Network.Messages
         }
 
         // Mono Start
-        internal void CheckSendWindow(int packetBytes, int mtu, bool encrypted)
+        internal void CheckSendWindow(int packetBytes, int mtu, bool encrypted, NetConnection connection = null)
         {
             var bytes = packetBytes + (encrypted ? NetEncryption.EncryptionOverhead : 0);
-            if (!ForceSendReliably && !NetUtility.FitsUnreliableWindow(bytes, mtu))
+            if (ForceSendReliably || !NetUtility.FitsUnreliableWindow(bytes, mtu))
+            {
                 ForceSendReliably = true;
+                return;
+            }
+
+            if (Hint == DeliveryHint.Default || packetBytes < CompressionThreshold)
+                return;
+
+            var window = NetUtility.GetWindowSize(NetDeliveryMethod.ReliableUnordered);
+            var free = window;
+            connection?.GetSendQueueInfo(NetDeliveryMethod.ReliableUnordered, SequenceChannel, out window, out free);
+            ForceSendReliably = FitsReliableWindow(bytes, mtu, window, free, Hint);
+        }
+
+        internal static bool FitsReliableWindow(int bytes, int mtu, int window, int free, DeliveryHint hint)
+        {
+            const int maxFragmentOverhead = 32;
+            var batchLimit = hint == DeliveryHint.Sparse ? 1 : window / 4;
+            var available = Math.Min(batchLimit, free - (window - window / 4));
+            return available > 0 && mtu > maxFragmentOverhead && bytes <= (mtu - maxFragmentOverhead) * available;
         }
         // Mono End
 
         /// <summary>
-        /// Mono - States larger than the entire unreliable window also need reliable delivery.
+        /// Mono - Delayed connections can send entry batches and isolated updates reliably, as can states beyond the unreliable window.
         ///     Whether this state is sent reliably. Other forced states are: full state requests, and states for a client
         ///     that has not acked for <see cref="CVars.NetForceAckThreshold"/> ticks.
         /// </summary>

@@ -97,12 +97,24 @@ internal sealed partial class PvsSystem
         {
             session.Chunks.Clear();
             session.ChunkSet.Clear();
+            // Mono Start
+            session.VisibleGrids.Clear();
+            session.GridAttachments.Clear();
+            // Mono End
             GetSessionViewers(session);
 
             foreach (var eye in session.Viewers)
             {
-                GetVisibleChunks(eye, session.ChunkSet);
+                GetVisibleChunks(eye, session.ChunkSet, session.VisibleGrids); // Mono
             }
+
+            // Mono Start
+            if (_pvsOverride.CullGrids && !session.DisableCulling && session.Session.Status == SessionStatus.InGame)
+            {
+                var ev = new ExpandGridPvsEvent(session.Session, session.VisibleGrids, session.GridAttachments);
+                RaiseLocalEvent(ref ev);
+            }
+            // Mono End
         }
         DebugTools.Assert(_dirtyChunks.ToHashSet().Count == _dirtyChunks.Count);
         DebugTools.Assert(_cleanChunks.ToHashSet().Count == _cleanChunks.Count);
@@ -112,7 +124,7 @@ internal sealed partial class PvsSystem
     /// Get the chunks visible to a single entity and add them to a player's set of visible chunks.
     /// </summary>
     private void GetVisibleChunks(Entity<TransformComponent, EyeComponent?> eye,
-        HashSet<PvsChunk> chunks)
+        HashSet<PvsChunk> chunks, HashSet<EntityUid> visibleGrids) // Mono
     {
         var (viewPos, range, mapUid) = CalcViewBounds(eye);
         if (mapUid is not {} map)
@@ -143,6 +155,11 @@ internal sealed partial class PvsSystem
 
         foreach (var (grid, _) in _grids)
         {
+            // Mono Start
+            if (_pvsOverride.CullGrids)
+                visibleGrids.Add(grid);
+            // Mono End
+
             var localPos = Vector2.Transform(viewPos, _transform.GetInvWorldMatrix(grid));
             var gridChunkEnumerator = new ChunkIndicesEnumerator(localPos, range, ChunkSize);
             while (gridChunkEnumerator.MoveNext(out var gridChunkIndices))

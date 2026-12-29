@@ -1,0 +1,95 @@
+// Mono Start
+using System.Numerics;
+using NUnit.Framework;
+using Robust.Server.GameStates;
+using Robust.Shared;
+using Robust.Shared.Configuration;
+using Robust.Shared.GameObjects;
+using Robust.Shared.GameStates;
+using Robust.Shared.Map;
+using Robust.Shared.Map.Components;
+using Robust.Shared.Maths;
+using Robust.Shared.Physics;
+using Robust.Shared.Player;
+using Robust.UnitTesting;
+using Is = Robust.UnitTesting.Is;
+
+namespace Robust.Server.IntegrationTests.GameStates;
+
+public sealed class GridInterestTest : RobustIntegrationTest
+{
+    [Test]
+    public async Task EmptyGridChunksAndReentry()
+    {
+        await using var pair = await StartConnectedPair();
+        var (client, server) = pair;
+        await RunTicksSync(server, client, 10);
+        var maps = server.System<SharedMapSystem>();
+        var xform = server.System<SharedTransformSystem>();
+        var players = server.ResolveDependency<ISharedPlayerManager>();
+        var em = server.EntMan;
+        var cm = client.EntMan;
+        Entity<MapGridComponent> grid = default;
+        NetEntity net = default;
+        EntityUid player = default;
+        EntityUid map = default;
+        var near = new Vector2(2, 3);
+        var far = new Vector2(500, 500);
+        var tile = new Tile(1);
+        var removed = new Vector2i(48, 0);
+        await server.WaitPost(() =>
+        {
+            server.ResolveDependency<IConfigurationManager>().SetCVar(CVars.NetPVS, true);
+            server.System<PvsOverrideSystem>().CullGrids = true;
+            map = maps.CreateMap(out var id);
+            grid = maps.CreateGridEntity(id);
+            grid.Comp.CanSplit = false;
+            for (var i = 0; i < 8; i++)
+                maps.SetTile(grid, new Vector2i(i * 16, 0), tile);
+            net = em.GetNetEntity(grid);
+            player = em.SpawnAttachedTo(null, new EntityCoordinates(map, far));
+            var session = players.Sessions.First();
+            server.PlayerMan.SetAttachedEntity(session, player);
+            players.JoinGame(session);
+        });
+        await RunTicksSync(server, client, 10);
+        await client.WaitAssertion(() => Assert.That(cm.TryGetEntity(net, out _), Is.False));
+        await Move(near);
+        await Check(8, false);
+        var ack = server.Timing.CurTick - 1;
+        await server.WaitAssertion(() =>
+        {
+            maps.SetTile(grid, Vector2i.One, tile);
+            var manager = em.GetComponent<FixturesComponent>(grid);
+            Assert.That(em.GetComponentState(em.EventBus, manager, null, ack), Is.InstanceOf<IComponentDeltaState>());
+        });
+        await RunTicksSync(server, client, 10);
+        await Check(9, false);
+        await Move(far);
+        await client.WaitAssertion(() => Assert.That(cm.GetComponent<TransformComponent>(cm.GetEntity(net)).ParentUid, Is.EqualTo(EntityUid.Invalid)));
+        await server.WaitPost(() => maps.SetTile(grid, removed, Tile.Empty));
+        await RunTicksSync(server, client, 15);
+        await server.WaitAssertion(() => Assert.That(grid.Comp!.ChunkDeletionHistory, Is.Empty));
+        await Move(near);
+        await Check(8, true);
+
+        async Task Move(Vector2 pos)
+        {
+            await server.WaitPost(() => xform.SetCoordinates(player, new EntityCoordinates(map, pos)));
+            await RunTicksSync(server, client, 10);
+        }
+
+        async Task Check(int fixtures, bool deleted)
+        {
+            await client.WaitAssertion(() =>
+            {
+                var uid = cm.GetEntity(net);
+                Assert.That(cm.GetComponent<TransformComponent>(uid).ParentUid.IsValid(), Is.True);
+                var hull = cm.GetComponent<MapGridComponent>(uid);
+                Assert.That(client.System<SharedMapSystem>().GetTileRef(uid, hull, removed).Tile.IsEmpty, Is.EqualTo(deleted));
+                Assert.That(cm.GetComponent<FixturesComponent>(uid).FixtureCount, Is.EqualTo(fixtures));
+            });
+        }
+    }
+}
+// Mono End
