@@ -30,8 +30,15 @@ namespace Robust.Client.GameObjects
         // Much faster than iterating 3000+ transforms every frame.
         [ViewVariables] private readonly List<Entity<TransformComponent>> _lerpingTransforms = new();
 
+        // Mono Start
+        internal bool InterpolationStalled;
+        internal bool RepeatedPrediction;
+
         public void Reset()
         {
+            InterpolationStalled = false;
+            RepeatedPrediction = false;
+            // Mono End
             foreach (var (_, xform) in _lerpingTransforms)
             {
                 xform.ActivelyLerping = false;
@@ -120,7 +127,10 @@ namespace Robust.Client.GameObjects
         {
             base.FrameUpdate(frameTime);
 
-            var step = (float) (_gameTiming.TickRemainder.TotalSeconds / _gameTiming.TickPeriod.TotalSeconds);
+            // Mono Start
+            var fraction = (float) (_gameTiming.TickRemainder.TotalSeconds / _gameTiming.TickPeriod.TotalSeconds);
+            fraction = InterpolationStalled ? 1f : System.Math.Clamp(fraction, 0f, 1f);
+            // Mono End
 
             for (var i = 0; i < _lerpingTransforms.Count; i++)
             {
@@ -134,6 +144,7 @@ namespace Robust.Client.GameObjects
                     && transform.ParentUid.IsValid()
                     && !transform.Deleted)
                 {
+                    var step = RepeatedPrediction && transform.PredictedLerp ? 1f : fraction; // Mono
                     if (transform.NextPosition != null)
                     {
                         var lerpDest = transform.NextPosition.Value;
