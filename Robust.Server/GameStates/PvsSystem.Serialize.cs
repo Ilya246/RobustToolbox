@@ -69,8 +69,13 @@ internal sealed partial class PvsSystem
         if (data.Session.Channel is not DummyChannel)
         {
             data.StateStream = data.GetStateBuffer();
-            _serializer.SerializeDirect(data.StateStream, state);
             // Mono Start
+            data.EmptyState = null;
+            if (data.States.Count == 0 && data.Deletions.Count == 0 && data.PlayerStates.Count == 0)
+                data.EmptyState = state;
+            else
+                _serializer.SerializeDirect(data.StateStream, state);
+
             if (_profileSample >= 0)
                 ProfilePrepared(data, index);
             // Mono End

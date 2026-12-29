@@ -54,6 +54,14 @@ internal sealed partial class PvsSystem
 
             var state = ComponentState(entityUid, component, netId, ref stateEv, out var excludeReplays);
 
+            // Mono Start
+            if (stateEv.SkipDelta && fromTick > component.CreationTick)
+            {
+                netComps?.Add(netId);
+                continue;
+            }
+            // Mono End
+
             if (state is IComponentDeltaState && fromTick <= component.CreationTick)
             {
                 var fullStateEv = new ComponentGetState(player, GameTick.Zero);
@@ -88,6 +96,7 @@ internal sealed partial class PvsSystem
         // Reset the ComponentGetState data.
         stateEv.State = null;
         stateEv.ExcludeReplays = false;
+        stateEv.SkipDelta = false; // Mono
 
         _getStateHandlers![netId]?.Invoke(uid, comp, ref Unsafe.As<ComponentGetState, EntityEventBus.Unit>(ref stateEv));
 

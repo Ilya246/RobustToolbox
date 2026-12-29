@@ -569,6 +569,11 @@ internal sealed partial class PvsSystem : EntitySystem
     }
 }
 
+// Mono Start
+[ByRefEvent]
+public record struct ExpandGridPvsEvent(ICommonSession Session, HashSet<EntityUid> Grids, List<EntityUid> Attachments);
+// Mono End
+
 [ByRefEvent]
 public struct ExpandPvsEvent(ICommonSession session, int mask)
 {

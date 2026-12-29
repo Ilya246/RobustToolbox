@@ -45,6 +45,7 @@ internal sealed partial class PvsSystem
             var msg = new MsgState
             {
                 StateStream = stateStream,
+                State = data.EmptyState, // Mono
                 ForceSendReliably = data.ForceSendReliably,
                 CompressionContext = ctx
             };

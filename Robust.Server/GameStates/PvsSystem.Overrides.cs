@@ -71,6 +71,14 @@ internal sealed partial class PvsSystem
             RecursivelyAddOverride(session, uid, fromTick, addChildren: false, mask);
         }
 
+        // Mono Start
+        foreach (var grid in session.VisibleGrids)
+            RecursivelyAddOverride(session, grid, fromTick, addChildren: false, mask);
+
+        foreach (var child in session.GridAttachments)
+            RecursivelyAddOverride(session, child, fromTick, addChildren: false, session.VisMask);
+        // Mono End
+
         if (!_pvsOverride.SessionForceSend.TryGetValue(session.Session, out var sessionForce))
             return;
 

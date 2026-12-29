@@ -19,6 +19,8 @@ public sealed partial class PvsOverrideSystem : SharedPvsOverrideSystem
 
     private readonly HashSet<EntityUid> _hasOverride = new();
 
+    public bool CullGrids { get; set; } // Mono
+
     internal HashSet<EntityUid> GlobalOverride = new();
     internal HashSet<EntityUid> ForceSend = new();
     internal Dictionary<ICommonSession, HashSet<EntityUid>> SessionOverrides = new();
@@ -263,7 +265,10 @@ public sealed partial class PvsOverrideSystem : SharedPvsOverrideSystem
     {
         // TODO PVS remove this requirement.
         // I think this just required refactoring client game state logic so it doesn't send grids to nullspace?
-        AddForceSend(ev.EntityUid);
+        // Mono Start
+        if (!CullGrids)
+            AddForceSend(ev.EntityUid);
+        // Mono End
     }
 
     private void OnMapRemoved(MapRemovedEvent ev)

@@ -314,9 +314,12 @@ public abstract partial class SharedUserInterfaceSystem : EntitySystem
             {
                 case >= DeltaAspect.Unclassified:
                     break;
+                // Mono Start
                 case 1 << 0:
+                case (1 << 0) | (1 << 2):
                 {
-                    var state = new UserInterfaceActorsDeltaState();
+                    var state = new UserInterfaceActorsDeltaState { States = GetVisibleStates(ent.Comp, ref args) };
+                    // Mono End
                     AddActors(ent, state.Actors, ref args);
 
                     args.State = state;
@@ -324,14 +327,15 @@ public abstract partial class SharedUserInterfaceSystem : EntitySystem
                 }
                 case 1 << 2:
                 {
-                    var states = ent.Comp.States;
+                    // Mono Start
+                    if (!args.ReplayState && (args.Player.AttachedEntity is not { } player || !IsViewer(ent.Comp, player)))
+                    {
+                        args.SkipDelta = true;
+                        return;
+                    }
 
-                    // TODO Game State
-                    // Force the client to serialize & de-serialize implicitly generated component states.
-                    if (_netManager.IsClient)
-                        states = new(states);
-
-                    args.State = new UserInterfaceStatesDeltaState {States = states};
+                    args.State = new UserInterfaceStatesDeltaState { States = GetVisibleStates(ent.Comp, ref args) };
+                    // Mono End
                     return;
                 }
             }
@@ -347,11 +351,44 @@ public abstract partial class SharedUserInterfaceSystem : EntitySystem
             dataCopy[weh] = new InterfaceData(a);
         }
 
-        args.State = new UserInterfaceComponentState(actors, new(ent.Comp.States), dataCopy);
+        args.State = new UserInterfaceComponentState(actors, GetVisibleStates(ent.Comp, ref args), dataCopy); // Mono
 
         // Ensure that only the player that currently has the UI open gets to know what they have it open.
         AddActors(ent, actors, ref args);
     }
+
+    // Mono Start
+    private static bool IsViewer(UserInterfaceComponent ui, EntityUid player)
+    {
+        foreach (var actors in ui.Actors.Values)
+        {
+            if (actors.Contains(player))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static Dictionary<Enum, BoundUserInterfaceState> GetVisibleStates(UserInterfaceComponent ui, ref ComponentGetState args)
+    {
+        // TODO Game State
+        // Force the client to serialize & de-serialize implicitly generated component states.
+        if (args.ReplayState)
+            return new(ui.States);
+
+        var states = new Dictionary<Enum, BoundUserInterfaceState>();
+        if (args.Player.AttachedEntity is not { } player)
+            return states;
+
+        foreach (var (key, state) in ui.States)
+        {
+            if (ui.Actors.TryGetValue(key, out var actors) && actors.Contains(player))
+                states.Add(key, state);
+        }
+
+        return states;
+    }
+    // Mono End
 
     private void AddActors(Entity<UserInterfaceComponent> ent, Dictionary<Enum, List<NetEntity>> actors, ref ComponentGetState args)
     {
@@ -389,6 +426,7 @@ public abstract partial class SharedUserInterfaceSystem : EntitySystem
         else if (args.Current is UserInterfaceActorsDeltaState actorDelta)
         {
             stateActors = actorDelta.Actors;
+            stateStates = actorDelta.States; // Mono
         }
         else if (args.Current is UserInterfaceStatesDeltaState stateDelta)
         {
@@ -726,7 +764,7 @@ public abstract partial class SharedUserInterfaceSystem : EntitySystem
     }
 
     /// <summary>
-    /// Sets a BUI state and networks it to all clients.
+    /// Mono - Sets a BUI state and networks it to viewers of this key.
     /// </summary>
     public void SetUiState(Entity<UserInterfaceComponent?> entity, Enum key, BoundUserInterfaceState? state)
     {
