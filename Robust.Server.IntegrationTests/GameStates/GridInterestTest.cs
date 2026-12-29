@@ -31,6 +31,7 @@ public sealed class GridInterestTest : RobustIntegrationTest
         var cm = client.EntMan;
         Entity<MapGridComponent> grid = default;
         NetEntity net = default;
+        NetEntity child = default;
         EntityUid player = default;
         EntityUid map = default;
         var near = new Vector2(2, 3);
@@ -47,6 +48,7 @@ public sealed class GridInterestTest : RobustIntegrationTest
             for (var i = 0; i < 8; i++)
                 maps.SetTile(grid, new Vector2i(i * 16, 0), tile);
             net = em.GetNetEntity(grid);
+            child = em.GetNetEntity(em.SpawnAttachedTo(null, new EntityCoordinates(grid, 0.5f, 0.5f)));
             player = em.SpawnAttachedTo(null, new EntityCoordinates(map, far));
             var session = players.Sessions.First();
             server.PlayerMan.SetAttachedEntity(session, player);
@@ -66,12 +68,29 @@ public sealed class GridInterestTest : RobustIntegrationTest
         await RunTicksSync(server, client, 10);
         await Check(9, false);
         await Move(far);
-        await client.WaitAssertion(() => Assert.That(cm.GetComponent<TransformComponent>(cm.GetEntity(net)).ParentUid, Is.EqualTo(EntityUid.Invalid)));
+        await CheckDetached();
         await server.WaitPost(() => maps.SetTile(grid, removed, Tile.Empty));
         await RunTicksSync(server, client, 15);
         await server.WaitAssertion(() => Assert.That(grid.Comp!.ChunkDeletionHistory, Is.Empty));
         await Move(near);
         await Check(8, true);
+        await Move(far);
+        await CheckDetached();
+        await Move(near);
+        await Check(8, true);
+        await server.WaitPost(() => em.DeleteEntity(grid));
+        await RunTicksSync(server, client, 10);
+        await client.WaitAssertion(() => Assert.That(cm.TryGetEntity(net, out _), Is.False));
+
+        async Task CheckDetached()
+        {
+            await client.WaitAssertion(() =>
+            {
+                var uid = cm.GetEntity(net);
+                Assert.That(cm.GetComponent<TransformComponent>(uid).ParentUid, Is.EqualTo(EntityUid.Invalid));
+                Assert.That(cm.GetComponent<BroadphaseComponent>(uid).SundriesTree.Contains(cm.GetEntity(child)), Is.False);
+            });
+        }
 
         async Task Move(Vector2 pos)
         {
@@ -84,7 +103,12 @@ public sealed class GridInterestTest : RobustIntegrationTest
             await client.WaitAssertion(() =>
             {
                 var uid = cm.GetEntity(net);
-                Assert.That(cm.GetComponent<TransformComponent>(uid).ParentUid.IsValid(), Is.True);
+                var transform = cm.GetComponent<TransformComponent>(uid);
+                Assert.That(transform.ParentUid.IsValid(), Is.True);
+                Assert.That(transform.Broadphase, Is.Null);
+                var childUid = cm.GetEntity(child);
+                Assert.That(cm.GetComponent<TransformComponent>(childUid).Broadphase?.Uid, Is.EqualTo(uid));
+                Assert.That(cm.GetComponent<BroadphaseComponent>(uid).SundriesTree.Contains(childUid), Is.True);
                 var hull = cm.GetComponent<MapGridComponent>(uid);
                 Assert.That(client.System<SharedMapSystem>().GetTileRef(uid, hull, removed).Tile.IsEmpty, Is.EqualTo(deleted));
                 Assert.That(cm.GetComponent<FixturesComponent>(uid).FixtureCount, Is.EqualTo(fixtures));
