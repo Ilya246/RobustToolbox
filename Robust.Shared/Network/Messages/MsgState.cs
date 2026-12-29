@@ -31,6 +31,19 @@ namespace Robust.Shared.Network.Messages
 
         internal bool ForceSendReliably;
 
+        // Mono Start
+        internal enum DeliveryHint : byte
+        {
+            Default,
+            Sparse,
+            Entry,
+            Recovery,
+        }
+
+        internal DeliveryHint Hint;
+        internal bool Accepted;
+        // Mono End
+
         public override int EstimateBufferSize()
         {
             // Mono Start
@@ -175,16 +188,35 @@ namespace Robust.Shared.Network.Messages
         }
 
         // Mono Start
-        internal void CheckSendWindow(int packetBytes, int mtu, bool encrypted)
+        internal void CheckSendWindow(int packetBytes, int mtu, bool encrypted, NetConnection connection = null)
         {
             var bytes = packetBytes + (encrypted ? NetEncryption.EncryptionOverhead : 0);
-            if (!ForceSendReliably && !NetUtility.FitsUnreliableWindow(bytes, mtu))
+            if (ForceSendReliably || !NetUtility.FitsUnreliableWindow(bytes, mtu))
+            {
                 ForceSendReliably = true;
+                return;
+            }
+
+            if (Hint == DeliveryHint.Default || packetBytes < CompressionThreshold)
+                return;
+
+            var window = NetUtility.GetWindowSize(NetDeliveryMethod.ReliableUnordered);
+            var free = window;
+            connection?.GetSendQueueInfo(NetDeliveryMethod.ReliableUnordered, SequenceChannel, out window, out free);
+            ForceSendReliably = FitsReliableWindow(bytes, mtu, window, free, Hint);
+        }
+
+        internal static bool FitsReliableWindow(int bytes, int mtu, int window, int free, DeliveryHint hint)
+        {
+            const int maxFragmentOverhead = 32;
+            var batchLimit = hint == DeliveryHint.Sparse ? 1 : window / 4;
+            var available = Math.Min(batchLimit, free - (window - window / 4));
+            return available > 0 && mtu > maxFragmentOverhead && bytes <= (mtu - maxFragmentOverhead) * available;
         }
         // Mono End
 
         /// <summary>
-        /// Mono - States larger than the entire unreliable window also need reliable delivery.
+        /// Mono - Delayed connections can send entry batches and isolated updates reliably, as can states beyond the unreliable window.
         ///     Whether this state is sent reliably. Other forced states are: full state requests, and states for a client
         ///     that has not acked for <see cref="CVars.NetForceAckThreshold"/> ticks.
         /// </summary>

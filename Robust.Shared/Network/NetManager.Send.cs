@@ -70,7 +70,7 @@ public sealed partial class NetManager
         var packet = BuildMessage(message, channel);
         // Mono Start
         if (message is MsgState state)
-            state.CheckSendWindow(packet.LengthBytes, channel.CurrentMtu, channel.Encryption != null);
+            state.CheckSendWindow(packet.LengthBytes, channel.CurrentMtu, channel.Encryption != null, channel.Connection);
         // Mono End
         var method = message.DeliveryMethod;
         var seqChannel = message.SequenceChannel;
@@ -104,7 +104,7 @@ public sealed partial class NetManager
         }
         else
         {
-            if (Environment.CurrentManagedThreadId == _mainThreadId)
+            if (Environment.CurrentManagedThreadId == _mainThreadId && message is not MsgState { ForceSendReliably: true }) // Mono
             {
                 ThreadPool.UnsafeQueueUserWorkItem(
                     static state => CoreEncryptSendMessage(state.channel, state.item),
@@ -168,6 +168,9 @@ public sealed partial class NetManager
         var length = item.Owner._measureSends ? item.Message.LengthBytes : -1; // Mono
         var result = channel.Connection.Peer.SendMessage(item.Message, channel.Connection, item.Method, item.SequenceChannel);
         // Mono Start
+        if (item.RobustMessage is MsgState sentState)
+            sentState.Accepted = result is NetSendResult.Sent or NetSendResult.Queued;
+
         if (result == NetSendResult.Dropped && item.Method == NetDeliveryMethod.Unreliable && item.RobustMessage is MsgState state)
         {
             var count = channel.StateDrops.Record(Environment.TickCount64);

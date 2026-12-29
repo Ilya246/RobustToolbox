@@ -74,6 +74,7 @@ internal sealed partial class PvsSystem : EntitySystem
     /// <see cref="CVars.NetPvsUnackedEnterBudget"/>.
     /// </summary>
     private int _unackedEnterBudget;
+    private int _reliableEntryThreshold; // Mono
 
     /// <summary>
     /// Size of the side of the view bounds square. Related to <see cref="CVars.NetMaxUpdateRange"/>
@@ -169,6 +170,12 @@ internal sealed partial class PvsSystem : EntitySystem
         Subs.CVar(_configManager, CVars.NetPvsPriorityRange, OnPriorityRangeChanged, true);
         Subs.CVar(_configManager, CVars.NetForceAckThreshold, OnForceAckChanged, true);
         Subs.CVar(_configManager, CVars.NetPvsUnackedEnterBudget, v => _unackedEnterBudget = v, true);
+        // Mono Start
+        var threshold = CVarDef.Create("net.pvs_reliable_entry_threshold", 16, CVar.ARCHIVE | CVar.SERVERONLY);
+        if (!_configManager.IsCVarRegistered(threshold.Name))
+            _configManager.RegisterCVar(threshold.Name, threshold.DefaultValue, threshold.Flags);
+        Subs.CVar(_configManager, threshold, v => _reliableEntryThreshold = v, true);
+        // Mono End
         Subs.CVar(_configManager, CVars.NetPvsAsync, OnAsyncChanged, true);
         Subs.CVar(_configManager, CVars.NetPvsCompressLevel, ResetParallelism, true);
 
@@ -295,6 +302,10 @@ internal sealed partial class PvsSystem : EntitySystem
         WaitLeaveTask();
         WaitDeletionTask(); // Mono
         session.LastReceivedAck = _gameTiming.CurTick;
+        // Mono Start
+        session.LastClientAck = GameTick.Zero;
+        session.ClientAckReceivedAt = GameTick.Zero;
+        // Mono End
         session.RequestedFull = true;
         session.LastEnteringSent = 0; // Mono
         ClearSendHistory(session);

@@ -115,6 +115,12 @@ internal sealed class PvsSession(ICommonSession session, ResizableMemoryRegion<P
     /// </summary>
     public GameTick LastReceivedAck;
 
+    // Mono Start
+    public GameTick LastClientAck;
+    public GameTick ClientAckReceivedAt;
+    public MsgState.DeliveryHint DeliveryHint;
+    // Mono End
+
     /// <summary>
     /// Start tick for the time window of data that has to be sent to this player.
     /// </summary>

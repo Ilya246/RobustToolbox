@@ -45,7 +45,10 @@ internal sealed partial class PvsSystem
             var msg = new MsgState
             {
                 StateStream = stateStream,
-                State = data.EmptyState, // Mono
+                // Mono Start
+                State = data.EmptyState,
+                Hint = data.DeliveryHint,
+                // Mono End
                 ForceSendReliably = data.ForceSendReliably,
                 CompressionContext = ctx
             };
@@ -56,7 +59,7 @@ internal sealed partial class PvsSystem
                 ProfileWritten(data, msg, sendTick);
             // Mono End
             // The channel can disconnect between our check and the network manager's check.
-            if (msg.HasWritten && msg.ShouldSendReliably())
+            if (msg.ShouldSendReliably() && msg.Accepted) // Mono
             {
                 // Previously we pretty much always sent states reliably (due to size) which means any lost
                 // fragments meant the client choked as we have already assumed the lastreceivedack works so we had to wait

@@ -28,6 +28,14 @@ internal sealed partial class PvsSystem
 
         lock (PendingAcks)
         {
+            // Mono Start
+            if (ackedTick > sessionData.LastClientAck && ackedTick < _gameTiming.CurTick)
+            {
+                sessionData.LastClientAck = ackedTick;
+                sessionData.ClientAckReceivedAt = _gameTiming.CurTick;
+            }
+            // Mono End
+
             if (ackedTick <= sessionData.LastReceivedAck)
                 return;
 
